@@ -9,8 +9,9 @@ import { Input } from '@/components/ui/input';
 interface PromoCode {
   id: string;
   code: string;
-  type: 'percentage' | 'fixed';
+  type: 'percentage' | 'fixed' | 'bogo';
   discountValue: number;
+  bundleSize?: number | null;
   maxUses: number | null;
   usesCount: number;
   validFrom: string;
@@ -39,14 +40,18 @@ function fmtRestriction(c: PromoCode): string {
 function fmtDiscount(c: PromoCode): string {
   if (c.type === 'percentage') return `${c.discountValue} %`;
   if (c.type === 'fixed') return `${(c.discountValue / 100).toFixed(0)} Kč`;
+  if (c.type === 'bogo' && c.bundleSize) return `${c.bundleSize} za cenu ${c.bundleSize - c.discountValue}`;
   return c.type;
 }
 
 export default function PromoCodesPage() {
   const [list, setList] = useState<PromoCode[]>([]);
   const [code, setCode] = useState('');
-  const [type, setType] = useState<'percentage' | 'fixed'>('percentage');
+  const [type, setType] = useState<'percentage' | 'fixed' | 'bogo'>('percentage');
   const [discount, setDiscount] = useState('10');
+  // akce „X za cenu Y": X = bundle, Y = paid (do API jde bundleSize X a discountValue X − Y)
+  const [bundle, setBundle] = useState('2');
+  const [paid, setPaid] = useState('1');
   const [maxUses, setMaxUses] = useState('');
   const [validUntil, setValidUntil] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -113,9 +118,12 @@ export default function PromoCodesPage() {
           code: code.toUpperCase(),
           type,
           discountValue:
-            type === 'fixed'
+            type === 'bogo'
+              ? parseInt(bundle, 10) - parseInt(paid, 10)
+              : type === 'fixed'
               ? Math.round(parseFloat(discount) * 100)
               : parseInt(discount, 10),
+          ...(type === 'bogo' ? { bundleSize: parseInt(bundle, 10) } : {}),
           maxUses: maxUses ? parseInt(maxUses, 10) : null,
           validUntil: validUntil ? new Date(validUntil).toISOString() : null,
           ...(termId && onlyThisTerm ? { applicableEventIds: [termId] } : {}),
@@ -144,7 +152,7 @@ export default function PromoCodesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Promo kódy"
-        description="Sleva pro kupce — % nebo pevná částka. Aplikuje se v checkoutu."
+        description="Sleva pro kupce — %, pevná částka nebo akce X za cenu Y (1+1, 4 za cenu 3). Aplikuje se v checkoutu."
       />
 
       <Card>
@@ -168,12 +176,24 @@ export default function PromoCodesPage() {
               <select
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                 value={type}
-                onChange={(e) => setType(e.target.value as 'percentage' | 'fixed')}
+                onChange={(e) => setType(e.target.value as 'percentage' | 'fixed' | 'bogo')}
               >
                 <option value="percentage">Procenta</option>
                 <option value="fixed">Pevná částka (Kč)</option>
+                <option value="bogo">Akce X za cenu Y (1+1, 4 za 3)</option>
               </select>
             </div>
+            {type === 'bogo' ? (
+            <div>
+              <label className="mb-1 block text-xs font-medium">Vstupenek za cenu</label>
+              <div className="flex items-center gap-1">
+                <Input aria-label="Počet vstupenek v akci" type="number" min={2} max={20} value={bundle} onChange={(e) => setBundle(e.target.value)} required />
+                <span className="text-xs">za</span>
+                <Input aria-label="Počet placených vstupenek" type="number" min={1} max={Math.max(1, parseInt(bundle, 10) - 1 || 1)} value={paid} onChange={(e) => setPaid(e.target.value)} required />
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Opakuje se; zdarma jsou nejlevnější místa.</p>
+            </div>
+            ) : (
             <div>
               <label className="mb-1 block text-xs font-medium">
                 {type === 'percentage' ? 'Procenta (1–100)' : 'Sleva (Kč)'}
@@ -187,6 +207,7 @@ export default function PromoCodesPage() {
                 required
               />
             </div>
+            )}
             <div>
               <label className="mb-1 block text-xs font-medium">Max použití (volit.)</label>
               <Input

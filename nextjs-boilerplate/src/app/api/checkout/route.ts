@@ -1190,12 +1190,13 @@ export async function POST(req: NextRequest): Promise<Response> {
         id: string;
         type: string;
         discount_value: number;
+        min_quantity: number;
         max_uses: number | null;
         uses_count: number;
         not_yet_valid: boolean;
         expired: boolean;
       }>(
-        `SELECT id, type, discount_value, max_uses, uses_count,
+        `SELECT id, type, discount_value, min_quantity, max_uses, uses_count,
                 (valid_from > now())                                  AS not_yet_valid,
                 (valid_until IS NOT NULL AND valid_until < now())     AS expired
          FROM marketing.promo_codes
@@ -1236,6 +1237,17 @@ export async function POST(req: NextRequest): Promise<Response> {
         discountAmount = Math.floor((subtotalAmount * pc.discount_value) / 100);
       } else if (pc.type === 'fixed') {
         discountAmount = Math.min(subtotalAmount, pc.discount_value);
+      } else if (pc.type === 'bogo') {
+        // akce „X za cenu Y" (lib/theatre/promo.ts): min_quantity = X, discount_value = zdarma v balíčku; opakuje se
+        const freeCount = pc.min_quantity >= 2 ? Math.floor(input.quantity / pc.min_quantity) * pc.discount_value : 0;
+        if (freeCount === 0) {
+          await client.query('ROLLBACK');
+          return NextResponse.json(
+            { error: 'PROMO_CODE_MIN_QUANTITY', message: `Akce platí od ${pc.min_quantity} vstupenek.` },
+            { status: 422 },
+          );
+        }
+        discountAmount = Math.min(subtotalAmount, freeCount * unitPriceHalire);
       }
       promoCodeId = pc.id;
 
