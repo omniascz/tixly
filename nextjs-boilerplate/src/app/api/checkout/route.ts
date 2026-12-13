@@ -1193,10 +1193,14 @@ export async function POST(req: NextRequest): Promise<Response> {
         min_quantity: number;
         max_uses: number | null;
         uses_count: number;
+        created_by_organizer_id: string | null;
+        applicable_event_ids: string[] | null;
+        applicable_ticket_type_ids: string[] | null;
         not_yet_valid: boolean;
         expired: boolean;
       }>(
         `SELECT id, type, discount_value, min_quantity, max_uses, uses_count,
+                created_by_organizer_id, applicable_event_ids, applicable_ticket_type_ids,
                 (valid_from > now())                                  AS not_yet_valid,
                 (valid_until IS NOT NULL AND valid_until < now())     AS expired
          FROM marketing.promo_codes
@@ -1212,6 +1216,22 @@ export async function POST(req: NextRequest): Promise<Response> {
         );
       }
       const pc = pcRes.rows[0];
+      // kód platí jen u akcí svého pořadatele a v jeho omezení na termíny / zóny (jako lib/theatre/promo.ts)
+      if (pc.created_by_organizer_id !== tt.promoter_id
+        || (pc.applicable_event_ids?.length && !pc.applicable_event_ids.includes(input.eventId))) {
+        await client.query('ROLLBACK');
+        return NextResponse.json(
+          { error: 'PROMO_CODE_INVALID', message: 'Promo kód neexistuje nebo pro tuto akci neplatí.' },
+          { status: 422 },
+        );
+      }
+      if (pc.applicable_ticket_type_ids?.length && !pc.applicable_ticket_type_ids.includes(tt.id)) {
+        await client.query('ROLLBACK');
+        return NextResponse.json(
+          { error: 'PROMO_CODE_NOT_APPLICABLE', message: 'Promo kód na tento typ vstupenky neplatí.' },
+          { status: 422 },
+        );
+      }
       if (pc.not_yet_valid) {
         await client.query('ROLLBACK');
         return NextResponse.json(

@@ -6,7 +6,8 @@
  *   - pořadatel založí kód „4 za cenu 3" přes admin API; nesmyslné nastavení (zaplatí 0) se odmítne;
  *   - náhled v košíku spočítá slevu stejně jako objednávka a použití kódu NEzapočítá;
  *   - nákup míst: zdarma jsou nejlevnější místa, opakuje se (8 míst = 2 zdarma), pod 4 místa kód neplatí;
- *   - nákup bez míst (/api/checkout): 8 vstupenek = 2 zdarma, pod 4 kusy chyba, ne tichá plná cena.
+ *   - nákup bez míst (/api/checkout): 8 vstupenek = 2 zdarma, pod 4 kusy chyba, ne tichá plná cena;
+ *     kód jiného pořadatele ani kód omezený na jiný termín / zónu neplatí (dřív platil kdekoli).
  * Běží jen s FIX_E2E=1 (izolovaná DB z migrací, role tixly_app).
  */
 import { randomUUID } from 'crypto';
@@ -162,5 +163,35 @@ run('Akce X za cenu Y', () => {
     expect(f.status).toBe(422);
     expect(f.json.error).toBe('PROMO_CODE_MIN_QUANTITY');
     expect(await uses(gaCode)).toBe(1);
+  });
+
+  it('nákup bez míst: cizí kód a kód omezený na jiný termín / zónu neplatí, vlastní kód ano', async () => {
+    const ga = await clone.seed.chain({ totalQty: 50, remainingQty: 50, basePrice: 20000 });
+    const mkCode = async (owner: string, extra: { events?: string[]; types?: string[] } = {}) => {
+      const cd = `GAP${randomUUID().slice(0, 6)}`.toUpperCase();
+      await clone.pool.query(
+        `INSERT INTO marketing.promo_codes (code, type, discount_value, created_by_organizer_id, active, applicable_event_ids, applicable_ticket_type_ids)
+         VALUES ($1,'percentage',50,$2,true,$3,$4)`, [cd, owner, extra.events ?? null, extra.types ?? null]);
+      return cd;
+    };
+    const { POST } = await import('@/app/api/checkout/route');
+    const go = async (cd: string) => parse(await (POST as unknown as H)(new Request('http://localhost/api/checkout', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip() },
+      body: JSON.stringify({ eventId: ga.eventId, ticketTypeId: ga.ticketTypeId, quantity: 1, buyerEmail: `gp-${randomUUID().slice(0, 6)}@tixly.test`, buyerName: 'GA Kupec', promoCode: cd }),
+    }) as unknown as NextRequest));
+    const foreign = await mkCode(c.promoterId); // kód pořadatele divadla, akce `ga` patří jinému
+    const otherTerm = await mkCode(ga.promoterId, { events: [c.eventId] });
+    const otherZone = await mkCode(ga.promoterId, { types: [zoneB] });
+    const own = await mkCode(ga.promoterId, { events: [ga.eventId], types: [ga.ticketTypeId] });
+    for (const [cd, err] of [[foreign, 'PROMO_CODE_INVALID'], [otherTerm, 'PROMO_CODE_INVALID'], [otherZone, 'PROMO_CODE_NOT_APPLICABLE']] as const) {
+      const r = await go(cd);
+      expect(r.status, `${cd} ${r.text}`).toBe(422);
+      expect(r.json.error).toBe(err);
+      expect(await uses(cd)).toBe(0);
+    }
+    const ok = await go(own);
+    expect(ok.status, ok.text).toBe(200);
+    const o = (await clone.pool.query(`SELECT discount_halire FROM orders.orders WHERE id=$1`, [ok.json.orderId])).rows[0];
+    expect(Number(o.discount_halire)).toBe(10000);
   });
 });
